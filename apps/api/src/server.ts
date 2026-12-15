@@ -4,6 +4,7 @@ import helmet from "helmet";
 import { getConfig, type Config } from "./config.js";
 import { requireIdentity } from "./auth.js";
 import { createDatabase, type Database } from "./db.js";
+import { handleMcpRequest } from "./mcp.js";
 
 export function createApp(config: Config = getConfig(), database: Database | undefined = config.DATABASE_URL ? createDatabase(config.DATABASE_URL) : undefined): Express {
   const app = express();
@@ -57,6 +58,18 @@ export function createApp(config: Config = getConfig(), database: Database | und
       return response.json({ mailboxes: rows });
     } catch {
       return response.status(503).json({ error: "mailbox_lookup_failed" });
+    }
+  });
+
+  app.post("/mcp", authenticated, async (request, response) => {
+    if (!request.identity?.scopes.includes("mail:read")) {
+      return response.status(403).json({ error: "forbidden", code: "mail_read_scope_required" });
+    }
+    if (!database) return response.status(503).json({ error: "database_unavailable" });
+    try {
+      await handleMcpRequest(request, response, database, config, request.identity);
+    } catch {
+      if (!response.headersSent) response.status(500).json({ error: "mcp_request_failed" });
     }
   });
 
