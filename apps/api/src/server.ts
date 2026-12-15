@@ -1,7 +1,7 @@
 import cors from "cors";
 import express, { type Express } from "express";
 import helmet from "helmet";
-import { randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { getConfig, type Config } from "./config.js";
 import { requireIdentity } from "./auth.js";
@@ -23,6 +23,8 @@ const grantInput = z.object({
   email: z.string().email(),
   permissionKey: z.enum(["mail:read", "mail:write"]).default("mail:read"),
 });
+
+const invitationInput = z.object({ email: z.string().email(), roleKey: z.string().min(1).max(80).default("employee") });
 
 async function requireCompanyAdmin(database: Database | undefined, identity: Express.Request["identity"]) {
   if (!database || !identity) return false;
@@ -161,6 +163,24 @@ export function createApp(config: Config = getConfig(), database: Database | und
     if (!result.affectedRows) return response.status(404).json({ error: "grant_not_found" });
     await audit(database!, request.identity, "mailbox.grant_revoked", "mailbox", request.params.id, { userId: request.params.userId, permission: request.params.permissionKey });
     return response.status(204).send();
+  });
+
+  app.post("/api/v1/admin/invitations", authenticated, async (request, response) => {
+    if (!(await requireCompanyAdmin(database, request.identity))) return response.status(403).json({ error: "forbidden" });
+    const parsed = invitationInput.safeParse(request.body);
+    if (!parsed.success) return response.status(400).json({ error: "invalid_invitation", details: parsed.error.flatten() });
+    const role = await database!.query<any[]>("SELECT id FROM roles WHERE role_key = ? LIMIT 1", [parsed.data.roleKey]);
+    if (!role.length) return response.status(400).json({ error: "unknown_role" });
+    const rawToken = randomBytes(32).toString("base64url");
+    const tokenHash = createHash("sha256").update(rawToken).digest("hex");
+    const id = randomUUID();
+    await database!.query(
+      `INSERT INTO invitations (id, company_id, email, role_id, token_hash, expires_at)
+       VALUES (?, ?, ?, ?, ?, DATE_ADD(CURRENT_TIMESTAMP(6), INTERVAL 7 DAY))`,
+      [id, request.identity!.companyId, parsed.data.email, role[0].id, tokenHash],
+    );
+    await audit(database!, request.identity, "invitation.created", "invitation", id, { email: parsed.data.email, role: parsed.data.roleKey });
+    return response.status(201).json({ id, email: parsed.data.email, expiresInDays: 7, inviteToken: rawToken });
   });
 
   app.post("/mcp", authenticated, async (request, response) => {
