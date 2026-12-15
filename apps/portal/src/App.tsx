@@ -17,7 +17,7 @@ export default function App() {
   const [grantEmail, setGrantEmail] = useState("");
   const [grantPermission, setGrantPermission] = useState("mail:read");
   const [rotatePassword, setRotatePassword] = useState("");
-  const [inviteToken, setInviteToken] = useState(() => new URLSearchParams(window.location.search).get("invite") ?? "");
+  const [inviteToken, setInviteToken] = useState(() => new URLSearchParams(window.location.search).get("invite") ?? window.localStorage.getItem("upick_pending_invite") ?? "");
   const [authCheckTimedOut, setAuthCheckTimedOut] = useState(false);
 
   async function request(path: string, init?: RequestInit) {
@@ -33,7 +33,7 @@ export default function App() {
   useEffect(() => { if (isAuthenticated) void refresh(); }, [isAuthenticated]);
   useEffect(() => { if (!isLoading) return; const timer = window.setTimeout(() => setAuthCheckTimedOut(true), 4000); return () => window.clearTimeout(timer); }, [isLoading]);
   if (isLoading && !authCheckTimedOut) return <main><p>Loading…</p></main>;
-  if (!isAuthenticated) return <main className="login"><h1>Upick Mail Connect</h1><p>Secure mailbox administration</p><button onClick={() => loginWithRedirect()}>Sign in with Auth0</button></main>;
+  if (!isAuthenticated) return <main className="login"><h1>Upick Mail Connect</h1><p>Secure mailbox administration</p><button onClick={() => { if (inviteToken) window.localStorage.setItem("upick_pending_invite", inviteToken); void loginWithRedirect(); }}>Sign in with Auth0</button></main>;
   async function addMailbox(event: React.FormEvent) { event.preventDefault(); try { await request("/api/v1/admin/mailboxes", { method: "POST", body: JSON.stringify(form) }); setForm(emptyForm); setMessage("Mailbox added. Its password was encrypted and is never displayed again. Verify it before granting access."); await refresh(); } catch (error) { setMessage(String(error)); } }
   async function rotate(event: React.FormEvent) { event.preventDefault(); if (!selectedMailbox) return; try { await request(`/api/v1/admin/mailboxes/${selectedMailbox}/credentials`, { method: "POST", body: JSON.stringify({ password: rotatePassword }) }); setRotatePassword(""); setMessage("Password rotated and encrypted. Mailbox is pending verification."); await refresh(); } catch (error) { setMessage(String(error)); } }
   async function invite(event: React.FormEvent) { event.preventDefault(); try { const result = await request("/api/v1/admin/invitations", { method: "POST", body: JSON.stringify({ email: inviteEmail, roleKey: "employee" }) }); setInviteEmail(""); const link = `${window.location.origin}/admin/?invite=${encodeURIComponent(result.inviteToken)}`; setMessage(`Invitation created for ${result.email}. Send this one-time link securely: ${link}`); } catch (error) { setMessage(String(error)); } }
@@ -41,7 +41,7 @@ export default function App() {
   async function revokeUser(id: string, email: string) { if (!window.confirm(`Remove ${email} from this company and revoke all mailbox access?`)) return; try { await request(`/api/v1/admin/users/${id}/revoke`, { method: "POST" }); setMessage(`${email} was revoked and all mailbox access was removed.`); await refresh(); } catch (error) { setMessage(String(error)); } }
   async function deleteMailbox(id: string, address: string) { if (!window.confirm(`Permanently delete ${address}, its encrypted password, and all grants?`)) return; try { await request(`/api/v1/admin/mailboxes/${id}`, { method: "DELETE" }); setSelectedMailbox(""); setMessage(`${address} was permanently deleted. You can now add it again.`); await refresh(); } catch (error) { setMessage(String(error)); } }
   async function verifyMailbox(id: string, address: string) { try { await request(`/api/v1/admin/mailboxes/${id}/verify`, { method: "POST" }); setMessage(`${address} verified successfully over read-only IMAP and is now ACTIVE.`); await refresh(); } catch (error) { setMessage(String(error)); await refresh(); } }
-  async function acceptInvitation(event: React.FormEvent) { event.preventDefault(); try { await request("/api/v1/invitations/accept", { method: "POST", body: JSON.stringify({ inviteToken }) }); setInviteToken(""); window.history.replaceState({}, "", "/admin/"); setMessage("Invitation accepted. The company administrator can now grant you mailbox access."); } catch (error) { setMessage(String(error)); } }
+  async function acceptInvitation(event: React.FormEvent) { event.preventDefault(); try { await request("/api/v1/invitations/accept", { method: "POST", body: JSON.stringify({ inviteToken }) }); setInviteToken(""); window.localStorage.removeItem("upick_pending_invite"); window.history.replaceState({}, "", "/admin/"); setMessage("Invitation accepted. The company administrator can now grant you mailbox access."); } catch (error) { setMessage(String(error)); } }
   return <main>
     <header><div><h1>Upick Mail Connect</h1><span>{user?.email}</span></div><button className="secondary" onClick={() => logout({ logoutParams: { returnTo: window.location.origin + "/admin/" } })}>Sign out</button></header>
     {message && <p className="notice">{message}</p>}
