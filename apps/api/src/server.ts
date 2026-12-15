@@ -182,6 +182,25 @@ export function createApp(config: Config = getConfig(), database: Database | und
     return response.json({ users: rows });
   });
 
+  app.post("/api/v1/admin/users/:userId/revoke", authenticated, async (request, response) => {
+    if (!(await requireCompanyAdmin(database, request.identity))) return response.status(403).json({ error: "forbidden" });
+    const result = await database!.query<any>(
+      `UPDATE company_memberships cm
+          SET cm.status = 'REVOKED'
+        WHERE cm.company_id = ? AND cm.user_id = ? AND cm.status <> 'REVOKED'`,
+      [request.identity!.companyId, request.params.userId],
+    );
+    if (!result.affectedRows) return response.status(404).json({ error: "user_membership_not_found" });
+    await database!.query(
+      `UPDATE mailbox_permissions p JOIN mailboxes m ON m.id = p.mailbox_id
+          SET p.revoked_at = CURRENT_TIMESTAMP(6)
+        WHERE p.user_id = ? AND m.company_id = ? AND p.revoked_at IS NULL`,
+      [request.params.userId, request.identity!.companyId],
+    );
+    await audit(database!, request.identity, "user.revoked", "user", request.params.userId);
+    return response.json({ userId: request.params.userId, status: "REVOKED" });
+  });
+
   app.post("/api/v1/admin/mailboxes/:id/disable", authenticated, async (request, response) => {
     if (!(await requireCompanyAdmin(database, request.identity))) return response.status(403).json({ error: "forbidden" });
     const result = await database!.query<any>("UPDATE mailboxes SET status = 'DISABLED' WHERE id = ? AND company_id = ?", [request.params.id, request.identity!.companyId]);
