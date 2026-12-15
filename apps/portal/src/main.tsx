@@ -10,7 +10,7 @@ const audience = import.meta.env.VITE_AUTH0_AUDIENCE as string;
 
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <Auth0Provider domain={domain} clientId={clientId} authorizationParams={{ audience, scope: "openid profile email mail:read", redirect_uri: window.location.origin + "/admin/" }}>
+    <Auth0Provider domain={domain} clientId={clientId} authorizationParams={{ audience, scope: "openid profile email mail:read mail:write", redirect_uri: window.location.origin + "/admin/" }}>
       <App />
     </Auth0Provider>
   </React.StrictMode>,

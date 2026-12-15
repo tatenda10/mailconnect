@@ -91,7 +91,7 @@ export function requireIdentity(config: Config, database?: Database): RequestHan
         .status(401)
         .set(
           "WWW-Authenticate",
-          `Bearer resource_metadata=\"${config.MCP_RESOURCE_URL}/.well-known/oauth-protected-resource\", scope=\"mail:read\"`,
+          `Bearer resource_metadata=\"${config.MCP_RESOURCE_URL}/.well-known/oauth-protected-resource\", scope=\"mail:read mail:write\"`,
         )
         .json({ error: "unauthorized", code });
     }
@@ -105,7 +105,7 @@ export function requireBearerOnly(config: Config): RequestHandler {
       next();
     } catch (error) {
       const code = error instanceof Error ? error.message : "invalid_token";
-      response.status(401).set("WWW-Authenticate", `Bearer resource_metadata=\"${config.MCP_RESOURCE_URL}/.well-known/oauth-protected-resource\", scope=\"mail:read\"`).json({ error: "unauthorized", code });
+      response.status(401).set("WWW-Authenticate", `Bearer resource_metadata=\"${config.MCP_RESOURCE_URL}/.well-known/oauth-protected-resource\", scope=\"mail:read mail:write\"`).json({ error: "unauthorized", code });
     }
   };
 }
