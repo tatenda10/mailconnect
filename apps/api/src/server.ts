@@ -33,8 +33,31 @@ export function createApp(config: Config = getConfig(), database: Database | und
     });
   });
 
-  app.get("/api/v1/me", requireIdentity(config), (request, response) => {
+  const authenticated = requireIdentity(config, database);
+
+  app.get("/api/v1/me", authenticated, (request, response) => {
     response.json({ identity: request.identity });
+  });
+
+  app.get("/api/v1/mailboxes", authenticated, async (request, response) => {
+    const identity = request.identity;
+    if (!identity || !identity.scopes.includes("mail:read")) {
+      return response.status(403).json({ error: "forbidden", code: "mail_read_scope_required" });
+    }
+    if (!database) return response.status(503).json({ error: "database_unavailable" });
+    try {
+      const rows = await database.query<any[]>(
+        `SELECT m.id, m.label, m.address, m.provider_key, m.status, p.permission_key
+           FROM mailboxes m
+           JOIN mailbox_permissions p ON p.mailbox_id = m.id
+          WHERE m.company_id = ? AND p.user_id = ? AND p.revoked_at IS NULL
+          ORDER BY m.address`,
+        [identity.companyId, identity.userId],
+      );
+      return response.json({ mailboxes: rows });
+    } catch {
+      return response.status(503).json({ error: "mailbox_lookup_failed" });
+    }
   });
 
   return app;

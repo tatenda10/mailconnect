@@ -1,12 +1,14 @@
 import { createRemoteJWKSet, jwtVerify, type JWTPayload } from "jose";
 import type { Request, RequestHandler } from "express";
 import type { Config } from "./config.js";
+import type { Database } from "./db.js";
 
 export type Identity = {
   userId: string;
   companyId: string;
   scopes: string[];
   subject: string;
+  email?: string;
 };
 
 declare global {
@@ -57,13 +59,27 @@ async function verifyBearer(request: Request, config: Config): Promise<Identity>
   const userId = firstClaimString(payload, ["https://upick.co.zw/user_id", "user_id"]) ?? email ?? subject;
   const companyId = firstClaimString(payload, ["https://upick.co.zw/company_id", "company_id"]);
   if (!subject || !userId || !companyId) throw new Error("tenant_claims_missing");
-  return { userId, companyId, scopes: scopes(payload), subject };
+  return { userId, companyId, scopes: scopes(payload), subject, email };
 }
 
-export function requireIdentity(config: Config): RequestHandler {
+export function requireIdentity(config: Config, database?: Database): RequestHandler {
   return async (request, response, next) => {
     try {
       request.identity = await verifyBearer(request, config);
+      if (database && config.NODE_ENV === "production") {
+        const identity = request.identity;
+        if (!identity.email) throw new Error("email_claim_missing");
+        const rows = await database.query<any[]>(
+          `SELECT u.id AS user_id, cm.company_id
+             FROM users u
+             JOIN company_memberships cm ON cm.user_id = u.id
+            WHERE u.email = ? AND cm.company_id = ? AND u.status = 'ACTIVE' AND cm.status = 'ACTIVE'
+            LIMIT 1`,
+          [identity.email, identity.companyId],
+        );
+        if (rows.length === 0) throw new Error("identity_not_provisioned");
+        request.identity = { ...identity, userId: rows[0].user_id, companyId: rows[0].company_id };
+      }
       next();
     } catch (error) {
       const code = error instanceof Error ? error.message : "invalid_token";
