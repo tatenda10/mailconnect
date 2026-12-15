@@ -85,7 +85,10 @@ export function requireIdentity(config: Config, database?: Database): RequestHan
       const code = error instanceof Error ? error.message : "invalid_token";
       response
         .status(401)
-        .set("WWW-Authenticate", `Bearer resource_metadata=\"${config.MCP_RESOURCE_URL}/.well-known/oauth-protected-resource\"`)
+        .set(
+          "WWW-Authenticate",
+          `Bearer resource_metadata=\"${config.MCP_RESOURCE_URL}/.well-known/oauth-protected-resource\", scope=\"mail:read\"`,
+        )
         .json({ error: "unauthorized", code });
     }
   };

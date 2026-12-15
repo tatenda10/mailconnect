@@ -10,11 +10,13 @@ function textResult(value: unknown) {
   return { content: [{ type: "text" as const, text: JSON.stringify(value) }] };
 }
 
+const readSecurity = { securitySchemes: [{ type: "oauth2", scopes: ["mail:read"] }] };
+
 export function createMcpServer(database: Database, config: Config, identity: Identity): McpServer {
   const server = new McpServer({ name: "Upick Mail Connect", version: "0.1.0" });
   server.registerTool(
     "list_mailboxes",
-    { description: "List mailboxes granted to the authenticated user.", inputSchema: {} },
+    { description: "List mailboxes granted to the authenticated user.", inputSchema: {}, _meta: readSecurity },
     async () => {
       const rows = await database.query<any[]>(
         `SELECT m.address, m.label, m.provider_key, m.status, p.permission_key
@@ -28,7 +30,7 @@ export function createMcpServer(database: Database, config: Config, identity: Id
   );
   server.registerTool(
     "list_folders",
-    { description: "List folders in an authorized mailbox.", inputSchema: { mailbox: z.string().email() } },
+    { description: "List folders in an authorized mailbox.", inputSchema: { mailbox: z.string().email() }, _meta: readSecurity },
     async ({ mailbox }) => textResult(await listFolders(database, config, identity, mailbox)),
   );
   server.registerTool(
@@ -36,6 +38,7 @@ export function createMcpServer(database: Database, config: Config, identity: Id
     {
       description: "Search an authorized mailbox read-only by envelope fields.",
       inputSchema: { mailbox: z.string().email(), folder: z.string().default("INBOX"), query: z.string().default("") },
+      _meta: readSecurity,
     },
     async ({ mailbox, folder, query }) => textResult(await searchMessages(database, config, identity, mailbox, folder, query)),
   );
@@ -44,6 +47,7 @@ export function createMcpServer(database: Database, config: Config, identity: Id
     {
       description: "Read one authorized email by its folder UID, read-only.",
       inputSchema: { mailbox: z.string().email(), folder: z.string().default("INBOX"), ref: z.string().min(1) },
+      _meta: readSecurity,
     },
     async ({ mailbox, folder, ref }) => textResult(await readMessage(database, config, identity, mailbox, folder, ref)),
   );
