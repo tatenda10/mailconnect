@@ -2,9 +2,9 @@
   "name": "upick-mail-connect",
   "private": true,
   "version": "0.1.0",
-  "workspaces": ["apps/api", "packages/shared"],
+  "workspaces": ["apps/api", "apps/portal", "packages/shared"],
   "scripts": {
-    "build": "npm run build --workspace @upick/api",
+    "build": "npm run build --workspace @upick/api && npm run build --workspace @upick/portal",
     "test": "npm run test --workspace @upick/api",
     "dev:api": "npm run dev --workspace @upick/api"
   }
