@@ -1,10 +1,47 @@
 import cors from "cors";
 import express, { type Express } from "express";
 import helmet from "helmet";
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
 import { getConfig, type Config } from "./config.js";
 import { requireIdentity } from "./auth.js";
 import { createDatabase, type Database } from "./db.js";
 import { handleMcpRequest } from "./mcp.js";
+
+const mailboxInput = z.object({
+  label: z.string().min(1).max(160),
+  address: z.string().email().max(320),
+  providerKey: z.string().min(1).max(80),
+  imapHost: z.string().min(1).max(255),
+  imapPort: z.number().int().min(1).max(65535),
+  smtpHost: z.string().min(1).max(255),
+  smtpPort: z.number().int().min(1).max(65535),
+  securityMode: z.string().min(1).max(30),
+});
+
+const grantInput = z.object({
+  email: z.string().email(),
+  permissionKey: z.enum(["mail:read", "mail:write"]).default("mail:read"),
+});
+
+async function requireCompanyAdmin(database: Database | undefined, identity: Express.Request["identity"]) {
+  if (!database || !identity) return false;
+  const rows = await database.query<any[]>(
+    `SELECT 1 FROM company_memberships cm JOIN roles r ON r.id = cm.role_id
+      WHERE cm.company_id = ? AND cm.user_id = ? AND cm.status = 'ACTIVE' AND r.role_key = 'company_admin' LIMIT 1`,
+    [identity.companyId, identity.userId],
+  );
+  return rows.length > 0;
+}
+
+async function audit(database: Database, identity: Express.Request["identity"], action: string, targetType: string, targetId: string | null, metadata: unknown = {}) {
+  if (!identity) return;
+  await database.query(
+    `INSERT INTO audit_logs (id, company_id, user_id, action, target_type, target_id, metadata_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    [randomUUID(), identity.companyId, identity.userId, action, targetType, targetId, JSON.stringify(metadata)],
+  );
+}
 
 export function createApp(config: Config = getConfig(), database: Database | undefined = config.DATABASE_URL ? createDatabase(config.DATABASE_URL) : undefined): Express {
   const app = express();
@@ -59,6 +96,71 @@ export function createApp(config: Config = getConfig(), database: Database | und
     } catch {
       return response.status(503).json({ error: "mailbox_lookup_failed" });
     }
+  });
+
+  app.get("/api/v1/admin/mailboxes", authenticated, async (request, response) => {
+    if (!(await requireCompanyAdmin(database, request.identity))) return response.status(403).json({ error: "forbidden" });
+    const rows = await database!.query<any[]>(
+      `SELECT m.id, m.label, m.address, m.provider_key, m.imap_host, m.imap_port,
+              m.smtp_host, m.smtp_port, m.security_mode, m.status, m.created_at,
+              COUNT(p.id) AS grant_count
+         FROM mailboxes m LEFT JOIN mailbox_permissions p ON p.mailbox_id = m.id AND p.revoked_at IS NULL
+        WHERE m.company_id = ? GROUP BY m.id ORDER BY m.address`,
+      [request.identity!.companyId],
+    );
+    return response.json({ mailboxes: rows });
+  });
+
+  app.post("/api/v1/admin/mailboxes", authenticated, async (request, response) => {
+    if (!(await requireCompanyAdmin(database, request.identity))) return response.status(403).json({ error: "forbidden" });
+    const parsed = mailboxInput.safeParse(request.body);
+    if (!parsed.success) return response.status(400).json({ error: "invalid_mailbox", details: parsed.error.flatten() });
+    const value = parsed.data;
+    const id = randomUUID();
+    await database!.query(
+      `INSERT INTO mailboxes (id, company_id, label, address, provider_key, imap_host, imap_port, smtp_host, smtp_port, security_mode, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')`,
+      [id, request.identity!.companyId, value.label, value.address, value.providerKey, value.imapHost, value.imapPort, value.smtpHost, value.smtpPort, value.securityMode],
+    );
+    await audit(database!, request.identity, "mailbox.created", "mailbox", id, { address: value.address, provider: value.providerKey });
+    return response.status(201).json({ id, address: value.address, status: "PENDING", credentials: "enter via secure onboarding command" });
+  });
+
+  app.post("/api/v1/admin/mailboxes/:id/disable", authenticated, async (request, response) => {
+    if (!(await requireCompanyAdmin(database, request.identity))) return response.status(403).json({ error: "forbidden" });
+    const result = await database!.query<any>("UPDATE mailboxes SET status = 'DISABLED' WHERE id = ? AND company_id = ?", [request.params.id, request.identity!.companyId]);
+    if (!result.affectedRows) return response.status(404).json({ error: "mailbox_not_found" });
+    await audit(database!, request.identity, "mailbox.disabled", "mailbox", request.params.id);
+    return response.json({ id: request.params.id, status: "DISABLED" });
+  });
+
+  app.post("/api/v1/admin/mailboxes/:id/grants", authenticated, async (request, response) => {
+    if (!(await requireCompanyAdmin(database, request.identity))) return response.status(403).json({ error: "forbidden" });
+    const parsed = grantInput.safeParse(request.body);
+    if (!parsed.success) return response.status(400).json({ error: "invalid_grant", details: parsed.error.flatten() });
+    const mailbox = await database!.query<any[]>("SELECT id FROM mailboxes WHERE id = ? AND company_id = ? LIMIT 1", [request.params.id, request.identity!.companyId]);
+    const user = await database!.query<any[]>("SELECT u.id FROM users u JOIN company_memberships cm ON cm.user_id = u.id WHERE u.email = ? AND cm.company_id = ? AND cm.status = 'ACTIVE' LIMIT 1", [parsed.data.email, request.identity!.companyId]);
+    if (!mailbox.length || !user.length) return response.status(404).json({ error: "mailbox_or_user_not_found" });
+    await database!.query(
+      `INSERT INTO mailbox_permissions (id, mailbox_id, user_id, permission_key, granted_by)
+       VALUES (?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE revoked_at = NULL, granted_by = VALUES(granted_by)`,
+      [randomUUID(), request.params.id, user[0].id, parsed.data.permissionKey, request.identity!.userId],
+    );
+    await audit(database!, request.identity, "mailbox.grant_created", "mailbox", request.params.id, { email: parsed.data.email, permission: parsed.data.permissionKey });
+    return response.status(201).json({ mailboxId: request.params.id, email: parsed.data.email, permissionKey: parsed.data.permissionKey });
+  });
+
+  app.delete("/api/v1/admin/mailboxes/:id/grants/:userId/:permissionKey", authenticated, async (request, response) => {
+    if (!(await requireCompanyAdmin(database, request.identity))) return response.status(403).json({ error: "forbidden" });
+    const result = await database!.query<any>(
+      `UPDATE mailbox_permissions p JOIN mailboxes m ON m.id = p.mailbox_id SET p.revoked_at = CURRENT_TIMESTAMP(6)
+       WHERE p.mailbox_id = ? AND p.user_id = ? AND p.permission_key = ? AND m.company_id = ?`,
+      [request.params.id, request.params.userId, request.params.permissionKey, request.identity!.companyId],
+    );
+    if (!result.affectedRows) return response.status(404).json({ error: "grant_not_found" });
+    await audit(database!, request.identity, "mailbox.grant_revoked", "mailbox", request.params.id, { userId: request.params.userId, permission: request.params.permissionKey });
+    return response.status(204).send();
   });
 
   app.post("/mcp", authenticated, async (request, response) => {
