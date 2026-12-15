@@ -9,6 +9,7 @@
     "start": "node dist/main.js",
     "onboard:mailbox": "node dist/onboard-mailbox.js",
     "verify:mailbox": "node dist/verify-mailbox.js",
+    "smtp:test": "node dist/smtp-test.js",
     "test": "tsx --test src/server.test.ts"
   },
   "dependencies": {
