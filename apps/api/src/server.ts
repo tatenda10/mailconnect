@@ -8,6 +8,8 @@ import { requireBearerOnly, requireIdentity } from "./auth.js";
 import { createDatabase, type Database } from "./db.js";
 import { handleMcpRequest } from "./mcp.js";
 import { encryptMailboxSecret } from "./crypto.js";
+import { decryptMailboxSecret } from "./crypto.js";
+import { ImapFlow } from "imapflow";
 
 const mailboxInput = z.object({
   label: z.string().min(1).max(160),
@@ -166,6 +168,33 @@ export function createApp(config: Config = getConfig(), database: Database | und
     await database!.query("UPDATE mailboxes SET status = 'PENDING' WHERE id = ? AND company_id = ?", [request.params.id, request.identity!.companyId]);
     await audit(database!, request.identity, "mailbox.credentials_rotated", "mailbox", request.params.id);
     return response.json({ id: request.params.id, status: "PENDING" });
+  });
+
+  app.post("/api/v1/admin/mailboxes/:id/verify", authenticated, async (request, response) => {
+    if (!(await requireCompanyAdmin(database, request.identity))) return response.status(403).json({ error: "forbidden" });
+    const rows = await database!.query<any[]>(
+      `SELECT m.id, m.address, m.imap_host, m.imap_port, c.ciphertext
+         FROM mailboxes m JOIN mailbox_credentials c ON c.mailbox_id = m.id
+        WHERE m.id = ? AND m.company_id = ? LIMIT 1`,
+      [request.params.id, request.identity!.companyId],
+    );
+    if (!rows.length) return response.status(404).json({ error: "mailbox_or_credentials_not_found" });
+    const secret = decryptMailboxSecret<{ username: string; password: string }>(config, Buffer.from(rows[0].ciphertext));
+    const client = new ImapFlow({ host: rows[0].imap_host, port: rows[0].imap_port, secure: true, auth: { user: secret.username, pass: secret.password }, logger: false });
+    try {
+      await client.connect();
+      await client.list();
+      const lock = await client.getMailboxLock("INBOX", { readOnly: true });
+      try { await client.status("INBOX", { messages: true, unseen: true }); } finally { lock.release(); }
+      await database!.query("UPDATE mailboxes SET status = 'ACTIVE' WHERE id = ? AND company_id = ?", [request.params.id, request.identity!.companyId]);
+      await audit(database!, request.identity, "mailbox.verified", "mailbox", request.params.id, { address: rows[0].address });
+      return response.json({ id: request.params.id, address: rows[0].address, status: "ACTIVE", protocol: "IMAP read-only" });
+    } catch {
+      await database!.query("UPDATE mailboxes SET status = 'ERROR' WHERE id = ? AND company_id = ?", [request.params.id, request.identity!.companyId]);
+      return response.status(400).json({ error: "imap_verification_failed" });
+    } finally {
+      await client.logout().catch(() => undefined);
+    }
   });
 
   app.get("/api/v1/admin/users", authenticated, async (request, response) => {
