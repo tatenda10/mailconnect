@@ -18,6 +18,7 @@ export default function App() {
   const [grantPermission, setGrantPermission] = useState("mail:read");
   const [rotatePassword, setRotatePassword] = useState("");
   const [inviteToken, setInviteToken] = useState(() => new URLSearchParams(window.location.search).get("invite") ?? "");
+  const [authCheckTimedOut, setAuthCheckTimedOut] = useState(false);
 
   async function request(path: string, init?: RequestInit) {
     const token = await getAccessTokenSilently();
@@ -30,7 +31,8 @@ export default function App() {
     catch (error) { setMessage(String(error)); }
   }
   useEffect(() => { if (isAuthenticated) void refresh(); }, [isAuthenticated]);
-  if (isLoading) return <main><p>Loading…</p></main>;
+  useEffect(() => { if (!isLoading) return; const timer = window.setTimeout(() => setAuthCheckTimedOut(true), 4000); return () => window.clearTimeout(timer); }, [isLoading]);
+  if (isLoading && !authCheckTimedOut) return <main><p>Loading…</p></main>;
   if (!isAuthenticated) return <main className="login"><h1>Upick Mail Connect</h1><p>Secure mailbox administration</p><button onClick={() => loginWithRedirect()}>Sign in with Auth0</button></main>;
   async function addMailbox(event: React.FormEvent) { event.preventDefault(); try { await request("/api/v1/admin/mailboxes", { method: "POST", body: JSON.stringify(form) }); setForm(emptyForm); setMessage("Mailbox added. Its password was encrypted and is never displayed again. Verify it before granting access."); await refresh(); } catch (error) { setMessage(String(error)); } }
   async function rotate(event: React.FormEvent) { event.preventDefault(); if (!selectedMailbox) return; try { await request(`/api/v1/admin/mailboxes/${selectedMailbox}/credentials`, { method: "POST", body: JSON.stringify({ password: rotatePassword }) }); setRotatePassword(""); setMessage("Password rotated and encrypted. Mailbox is pending verification."); await refresh(); } catch (error) { setMessage(String(error)); } }
