@@ -28,7 +28,7 @@ export function createApp(config: Config = getConfig(), database: Database | und
     response.json({
       resource: config.MCP_RESOURCE_URL,
       authorization_servers: [config.OAUTH_ISSUER_URL],
-      scopes_supported: ["mail:read", "mail:write"],
+      scopes_supported: ["mail:read"],
       resource_documentation: `${config.MCP_RESOURCE_URL}/docs/mcp`,
     });
   });
