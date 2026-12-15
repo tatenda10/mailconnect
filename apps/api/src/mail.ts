@@ -67,17 +67,20 @@ export function searchMessages(
   address: string,
   folder: string,
   query: string,
+  limit = 50,
 ) {
   return withMailbox(database, config, identity, address, async (client) => {
     const lock = await client.getMailboxLock(folder, { readOnly: true });
     try {
       const found = await client.search({ all: true }, { uid: true });
       const uids = Array.isArray(found) ? found : [];
-      const results: Array<Record<string, unknown>> = [];
-      for await (const message of client.fetch(uids.slice(-100), { envelope: true, flags: true, internalDate: true }, { uid: true })) {
+      const results: Array<Record<string, unknown> & { sortDate: number }> = [];
+      for await (const message of client.fetch(uids, { envelope: true, flags: true, internalDate: true }, { uid: true })) {
         const envelope = message.envelope ?? {};
         const text = JSON.stringify(envelope).toLowerCase();
         if (query && !text.includes(query.toLowerCase())) continue;
+        const rawDate = message.internalDate ?? envelope.date ?? null;
+        const dateValue = rawDate instanceof Date ? rawDate : typeof rawDate === "string" ? new Date(rawDate) : null;
         results.push({
           mailbox: address,
           folder,
@@ -85,12 +88,13 @@ export function searchMessages(
           sender: envelope.from?.[0]?.address ?? "",
           to: envelope.to?.map((item: any) => item.address).filter(Boolean) ?? [],
           subject: envelope.subject ?? "",
-          date: envelope.date?.toISOString?.() ?? null,
+          date: dateValue?.toISOString() ?? null,
           unread: !(message.flags ?? new Set()).has("\\Seen"),
+          sortDate: dateValue?.getTime() ?? 0,
         });
-        if (results.length >= 50) break;
       }
-      return results;
+      results.sort((left, right) => right.sortDate - left.sortDate);
+      return results.slice(0, limit).map(({ sortDate: _sortDate, ...result }) => result);
     } finally {
       lock.release();
     }

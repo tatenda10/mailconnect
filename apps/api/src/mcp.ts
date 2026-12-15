@@ -91,11 +91,11 @@ export function createMcpServer(database: Database, config: Config, identity: Id
   server.registerTool(
     "search_email",
     {
-      description: "Search an authorized mailbox read-only by envelope fields.",
-      inputSchema: { mailbox: z.string().email(), folder: z.string().default("INBOX"), query: z.string().default("") },
+      description: "Search an authorized mailbox read-only by envelope fields. Results are newest first; use limit for more or fewer results.",
+      inputSchema: { mailbox: z.string().email(), folder: z.string().default("INBOX"), query: z.string().default(""), limit: z.number().int().min(1).max(200).default(50) },
       _meta: readSecurity,
     },
-    async ({ mailbox, folder, query }) => textResult(await searchMessages(database, config, identity, mailbox, folder, query)),
+    async ({ mailbox, folder, query, limit }) => textResult(await searchMessages(database, config, identity, mailbox, folder, query, limit)),
   );
   server.registerTool(
     "read_email",
