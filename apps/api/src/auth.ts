@@ -22,6 +22,14 @@ function claimString(payload: JWTPayload, key: string): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
+function firstClaimString(payload: JWTPayload, keys: string[]): string | undefined {
+  for (const key of keys) {
+    const value = claimString(payload, key);
+    if (value) return value;
+  }
+  return undefined;
+}
+
 function scopes(payload: JWTPayload): string[] {
   const value = payload.scope;
   if (typeof value === "string") return value.split(" ").filter(Boolean);
@@ -45,8 +53,9 @@ async function verifyBearer(request: Request, config: Config): Promise<Identity>
     audience: config.OAUTH_AUDIENCE,
   });
   const subject = claimString(payload, "sub");
-  const userId = claimString(payload, "user_id");
-  const companyId = claimString(payload, "company_id");
+  const email = firstClaimString(payload, ["https://upick.co.zw/email", "email"]);
+  const userId = firstClaimString(payload, ["https://upick.co.zw/user_id", "user_id"]) ?? email ?? subject;
+  const companyId = firstClaimString(payload, ["https://upick.co.zw/company_id", "company_id"]);
   if (!subject || !userId || !companyId) throw new Error("tenant_claims_missing");
   return { userId, companyId, scopes: scopes(payload), subject };
 }
