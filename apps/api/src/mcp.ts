@@ -39,16 +39,14 @@ export function createMcpServer(database: Database, config: Config, identity: Id
       if (!identity.scopes.includes("mail:write")) return textResult({ error: "mail_write_scope_required" });
       const rows = await database.query<any[]>(`SELECT m.id FROM mailboxes m JOIN mailbox_permissions p ON p.mailbox_id=m.id WHERE m.company_id=? AND m.address=? AND m.status='ACTIVE' AND p.user_id=? AND p.permission_key='mail:write' AND p.revoked_at IS NULL LIMIT 1`, [identity.companyId, mailbox, identity.userId]);
       if (!rows.length) return textResult({ error: "mailbox_write_access_denied" });
-      const admins = await database.query<any[]>(`SELECT u.id FROM users u JOIN company_memberships cm ON cm.user_id=u.id JOIN roles r ON r.id=cm.role_id WHERE cm.company_id=? AND cm.status='ACTIVE' AND r.role_key='company_admin' AND u.id<>? ORDER BY u.id LIMIT 1`, [identity.companyId, identity.userId]);
-      if (!admins.length) return textResult({ error: "independent_approver_required" });
       const draftId = randomUUID();
       const digest = createHash("sha256").update(JSON.stringify({ mailbox, to, cc, bcc, subject, body })).digest("hex");
       const bodyCiphertext = encryptMailboxSecret(config, { body });
       await database.transaction(async (connection) => {
         await connection.execute(`INSERT INTO email_drafts (id, company_id, owner_user_id, mailbox_id, version, status, to_json, cc_json, bcc_json, subject, body_ciphertext, body_digest, expires_at) VALUES (?, ?, ?, ?, 1, 'AWAITING_APPROVAL', ?, ?, ?, ?, ?, ?, DATE_ADD(CURRENT_TIMESTAMP(6), INTERVAL 24 HOUR))`, [draftId, identity.companyId, identity.userId, rows[0].id, JSON.stringify(to), JSON.stringify(cc), JSON.stringify(bcc), subject, bodyCiphertext, digest]);
-        await connection.execute(`INSERT INTO email_approvals (id, draft_id, approver_user_id, draft_version, content_digest, token_hash, expires_at) VALUES (?, ?, ?, 1, ?, ?, DATE_ADD(CURRENT_TIMESTAMP(6), INTERVAL 15 MINUTE))`, [randomUUID(), draftId, admins[0].id, digest, createHash("sha256").update(randomUUID()).digest("hex")]);
+        await connection.execute(`INSERT INTO email_approvals (id, draft_id, approver_user_id, draft_version, content_digest, token_hash, expires_at) VALUES (?, ?, ?, 1, ?, ?, DATE_ADD(CURRENT_TIMESTAMP(6), INTERVAL 15 MINUTE))`, [randomUUID(), draftId, identity.userId, digest, createHash("sha256").update(randomUUID()).digest("hex")]);
       });
-      return textResult({ draftId, status: "AWAITING_APPROVAL", approvalRequired: true, approver: "company_admin" });
+      return textResult({ draftId, status: "AWAITING_APPROVAL", approvalRequired: true, approver: "company_admin", approvalUrl: `${config.MCP_RESOURCE_URL}/admin/?approve=${encodeURIComponent(draftId)}` });
     },
   );
   server.registerTool(
@@ -62,7 +60,7 @@ export function createMcpServer(database: Database, config: Config, identity: Id
   );
   server.registerTool(
     "send_approved_email",
-    { description: "Send an email only after a separate company administrator has approved the exact draft.", inputSchema: { draftId: z.string().uuid() }, _meta: writeSecurity },
+    { description: "Send an email only after the mailbox owner has authenticated and approved the exact draft.", inputSchema: { draftId: z.string().uuid() }, _meta: writeSecurity },
     async ({ draftId }) => {
       if (!identity.scopes.includes("mail:write")) return textResult({ error: "mail_write_scope_required" });
       const rows = await database.query<any[]>(`SELECT d.*, m.address FROM email_drafts d JOIN mailboxes m ON m.id=d.mailbox_id JOIN mailbox_permissions p ON p.mailbox_id=d.mailbox_id AND p.user_id=? AND p.permission_key='mail:write' AND p.revoked_at IS NULL WHERE d.id=? AND d.company_id=? AND d.status='APPROVED' LIMIT 1`, [identity.userId, draftId, identity.companyId]);

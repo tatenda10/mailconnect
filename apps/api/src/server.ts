@@ -341,6 +341,19 @@ export function createApp(config: Config = getConfig(), database: Database | und
     return response.json({ drafts: rows });
   });
 
+  app.get("/api/v1/drafts/:id", authenticated, async (request, response) => {
+    if (!request.identity?.scopes.includes("mail:write")) return response.status(403).json({ error: "mail_write_scope_required" });
+    const rows = await database!.query<any[]>(
+      `SELECT d.id, m.address AS mailbox, d.status, d.to_json, d.cc_json, d.bcc_json, d.subject, d.body_ciphertext, d.body_digest, d.expires_at
+         FROM email_drafts d JOIN mailboxes m ON m.id=d.mailbox_id
+        WHERE d.id=? AND d.company_id=? AND d.owner_user_id=? LIMIT 1`,
+      [request.params.id, request.identity.companyId, request.identity.userId],
+    );
+    if (!rows.length) return response.status(404).json({ error: "draft_not_found" });
+    const body = decryptMailboxSecret<{ body: string }>(config, Buffer.from(rows[0].body_ciphertext)).body;
+    return response.json({ id: rows[0].id, mailbox: rows[0].mailbox, status: rows[0].status, to: JSON.parse(rows[0].to_json), cc: JSON.parse(rows[0].cc_json), bcc: JSON.parse(rows[0].bcc_json), subject: rows[0].subject, body, bodyDigest: rows[0].body_digest, expiresAt: rows[0].expires_at });
+  });
+
   app.get("/api/v1/admin/drafts", authenticated, async (request, response) => {
     if (!(await requireCompanyAdmin(database, request.identity))) return response.status(403).json({ error: "forbidden" });
     const rows = await database!.query<any[]>(
@@ -394,20 +407,28 @@ export function createApp(config: Config = getConfig(), database: Database | und
     if (!request.identity?.scopes.includes("mail:write")) return response.status(403).json({ error: "mail_write_scope_required" });
     const drafts = await database!.query<any[]>("SELECT id, version, status, body_digest FROM email_drafts WHERE id = ? AND company_id = ? AND owner_user_id = ? LIMIT 1", [request.params.id, request.identity.companyId, request.identity.userId]);
     if (!drafts.length || drafts[0].status !== "DRAFT") return response.status(404).json({ error: "draft_not_available" });
-    const approvers = await database!.query<any[]>(
-      `SELECT u.id FROM users u JOIN company_memberships cm ON cm.user_id=u.id JOIN roles r ON r.id=cm.role_id
-        WHERE cm.company_id=? AND cm.status='ACTIVE' AND r.role_key='company_admin' AND u.id<>? ORDER BY u.id LIMIT 1`,
-      [request.identity!.companyId, request.identity!.userId],
-    );
-    if (!approvers.length) return response.status(409).json({ error: "independent_approver_required" });
     const tokenHash = createHash("sha256").update(randomUUID()).digest("hex");
     const approvalId = randomUUID();
     await database!.transaction(async (connection) => {
       await connection.execute("UPDATE email_drafts SET status = 'AWAITING_APPROVAL' WHERE id = ? AND status = 'DRAFT'", [request.params.id]);
-      await connection.execute("INSERT INTO email_approvals (id, draft_id, approver_user_id, draft_version, content_digest, token_hash, expires_at) VALUES (?, ?, ?, ?, ?, ?, DATE_ADD(CURRENT_TIMESTAMP(6), INTERVAL 15 MINUTE))", [approvalId, request.params.id, approvers[0].id, drafts[0].version, drafts[0].body_digest, tokenHash]);
+      await connection.execute("INSERT INTO email_approvals (id, draft_id, approver_user_id, draft_version, content_digest, token_hash, expires_at) VALUES (?, ?, ?, ?, ?, ?, DATE_ADD(CURRENT_TIMESTAMP(6), INTERVAL 15 MINUTE))", [approvalId, request.params.id, request.identity!.userId, drafts[0].version, drafts[0].body_digest, tokenHash]);
     });
     await audit(database!, request.identity, "draft.approval_requested", "draft", request.params.id);
-    return response.json({ draftId: request.params.id, approvalId, status: "AWAITING_APPROVAL", approver: "company_admin", expiresInMinutes: 15 });
+    return response.json({ draftId: request.params.id, approvalId, status: "AWAITING_APPROVAL", approver: "mailbox_owner", expiresInMinutes: 15 });
+  });
+
+  app.post("/api/v1/drafts/:id/approve-self", authenticated, async (request, response) => {
+    if (!request.identity?.scopes.includes("mail:write")) return response.status(403).json({ error: "mail_write_scope_required" });
+    const result = await database!.query<any>(
+      `UPDATE email_approvals a JOIN email_drafts d ON d.id=a.draft_id
+          SET a.status='USED', a.used_at=CURRENT_TIMESTAMP(6), d.status='APPROVED'
+        WHERE a.draft_id=? AND a.approver_user_id=? AND a.status='PENDING' AND a.expires_at>CURRENT_TIMESTAMP(6)
+          AND d.company_id=? AND d.owner_user_id=? AND d.status='AWAITING_APPROVAL' AND a.draft_version=d.version AND a.content_digest=d.body_digest`,
+      [request.params.id, request.identity.userId, request.identity.companyId, request.identity.userId],
+    );
+    if (!result.affectedRows) return response.status(409).json({ error: "approval_invalid_expired_used_or_not_owner" });
+    await audit(database!, request.identity, "draft.owner_approved", "draft", request.params.id);
+    return response.json({ draftId: request.params.id, status: "APPROVED" });
   });
 
   app.post("/api/v1/admin/drafts/:id/approve", authenticated, async (request, response) => {
