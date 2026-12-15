@@ -18,7 +18,10 @@ const mailboxInput = z.object({
   smtpHost: z.string().min(1).max(255),
   smtpPort: z.number().int().min(1).max(65535),
   securityMode: z.string().min(1).max(30),
+  password: z.string().min(1).max(1000),
 });
+
+const credentialInput = z.object({ password: z.string().min(1).max(1000) });
 
 const grantInput = z.object({
   email: z.string().email(),
@@ -131,13 +134,52 @@ export function createApp(config: Config = getConfig(), database: Database | und
     if (!parsed.success) return response.status(400).json({ error: "invalid_mailbox", details: parsed.error.flatten() });
     const value = parsed.data;
     const id = randomUUID();
-    await database!.query(
-      `INSERT INTO mailboxes (id, company_id, label, address, provider_key, imap_host, imap_port, smtp_host, smtp_port, security_mode, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')`,
-      [id, request.identity!.companyId, value.label, value.address, value.providerKey, value.imapHost, value.imapPort, value.smtpHost, value.smtpPort, value.securityMode],
-    );
+    const ciphertext = encryptMailboxSecret(config, { username: value.address, password: value.password });
+    await database!.transaction(async (connection) => {
+      await connection.execute(
+        `INSERT INTO mailboxes (id, company_id, label, address, provider_key, imap_host, imap_port, smtp_host, smtp_port, security_mode, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')`,
+        [id, request.identity!.companyId, value.label, value.address, value.providerKey, value.imapHost, value.imapPort, value.smtpHost, value.smtpPort, value.securityMode],
+      );
+      await connection.execute(
+        `INSERT INTO mailbox_credentials (id, mailbox_id, ciphertext, key_version) VALUES (?, ?, ?, 'v1')`,
+        [randomUUID(), id, ciphertext],
+      );
+    });
     await audit(database!, request.identity, "mailbox.created", "mailbox", id, { address: value.address, provider: value.providerKey });
-    return response.status(201).json({ id, address: value.address, status: "PENDING", credentials: "enter via secure onboarding command" });
+    return response.status(201).json({ id, address: value.address, status: "PENDING" });
+  });
+
+  app.post("/api/v1/admin/mailboxes/:id/credentials", authenticated, async (request, response) => {
+    if (!(await requireCompanyAdmin(database, request.identity))) return response.status(403).json({ error: "forbidden" });
+    const parsed = credentialInput.safeParse(request.body);
+    if (!parsed.success) return response.status(400).json({ error: "invalid_credentials" });
+    const mailbox = await database!.query<any[]>("SELECT id, address FROM mailboxes WHERE id = ? AND company_id = ? LIMIT 1", [request.params.id, request.identity!.companyId]);
+    if (!mailbox.length) return response.status(404).json({ error: "mailbox_not_found" });
+    const ciphertext = encryptMailboxSecret(config, { username: mailbox[0].address, password: parsed.data.password });
+    await database!.query(
+      `INSERT INTO mailbox_credentials (id, mailbox_id, ciphertext, key_version)
+       VALUES (?, ?, ?, 'v1')
+       ON DUPLICATE KEY UPDATE ciphertext = VALUES(ciphertext), key_version = VALUES(key_version), rotated_at = CURRENT_TIMESTAMP(6)`,
+      [randomUUID(), request.params.id, ciphertext],
+    );
+    await database!.query("UPDATE mailboxes SET status = 'PENDING' WHERE id = ? AND company_id = ?", [request.params.id, request.identity!.companyId]);
+    await audit(database!, request.identity, "mailbox.credentials_rotated", "mailbox", request.params.id);
+    return response.json({ id: request.params.id, status: "PENDING" });
+  });
+
+  app.get("/api/v1/admin/users", authenticated, async (request, response) => {
+    if (!(await requireCompanyAdmin(database, request.identity))) return response.status(403).json({ error: "forbidden" });
+    const rows = await database!.query<any[]>(
+      `SELECT u.id, u.email, r.role_key, cm.status,
+              GROUP_CONCAT(CONCAT(mp.mailbox_id, ':', mp.permission_key) SEPARATOR ',') AS grants_json
+         FROM users u JOIN company_memberships cm ON cm.user_id = u.id
+         JOIN roles r ON r.id = cm.role_id
+         LEFT JOIN mailbox_permissions mp ON mp.user_id = u.id AND mp.revoked_at IS NULL
+        WHERE cm.company_id = ? GROUP BY u.id, u.email, r.role_key, cm.status ORDER BY u.email`,
+      [request.identity!.companyId],
+    );
+    return response.json({ users: rows });
   });
 
   app.post("/api/v1/admin/mailboxes/:id/disable", authenticated, async (request, response) => {

@@ -2,13 +2,21 @@ import { useAuth0 } from "@auth0/auth0-react";
 import { useEffect, useState } from "react";
 
 type Mailbox = { id: string; label: string; address: string; provider_key: string; status: string; grant_count: number };
+type User = { id: string; email: string; role_key: string; status: string };
 const api = "";
+const emptyForm = { label: "", address: "", providerKey: "stackmail", imapHost: "imap.stackmail.com", imapPort: 993, smtpHost: "smtp.stackmail.com", smtpPort: 465, securityMode: "IMPLICIT_TLS", password: "" };
 
 export default function App() {
   const { isAuthenticated, isLoading, loginWithRedirect, logout, getAccessTokenSilently, user } = useAuth0();
   const [mailboxes, setMailboxes] = useState<Mailbox[]>([]);
+  const [users, setUsers] = useState<User[]>([]);
   const [message, setMessage] = useState("");
-  const [form, setForm] = useState({ label: "", address: "", providerKey: "stackmail", imapHost: "imap.stackmail.com", imapPort: 993, smtpHost: "smtp.stackmail.com", smtpPort: 465, securityMode: "IMPLICIT_TLS" });
+  const [form, setForm] = useState(emptyForm);
+  const [inviteEmail, setInviteEmail] = useState("");
+  const [selectedMailbox, setSelectedMailbox] = useState("");
+  const [grantEmail, setGrantEmail] = useState("");
+  const [grantPermission, setGrantPermission] = useState("mail:read");
+  const [rotatePassword, setRotatePassword] = useState("");
 
   async function request(path: string, init?: RequestInit) {
     const token = await getAccessTokenSilently();
@@ -16,10 +24,24 @@ export default function App() {
     if (!response.ok) throw new Error(`${response.status}: ${await response.text()}`);
     return response.status === 204 ? null : response.json();
   }
-  async function refresh() { try { setMailboxes((await request("/api/v1/admin/mailboxes")).mailboxes); } catch (error) { setMessage(String(error)); } }
+  async function refresh() {
+    try { const [boxResult, userResult] = await Promise.all([request("/api/v1/admin/mailboxes"), request("/api/v1/admin/users")]); setMailboxes(boxResult.mailboxes); setUsers(userResult.users); if (!selectedMailbox && boxResult.mailboxes[0]) setSelectedMailbox(boxResult.mailboxes[0].id); }
+    catch (error) { setMessage(String(error)); }
+  }
   useEffect(() => { if (isAuthenticated) void refresh(); }, [isAuthenticated]);
   if (isLoading) return <main><p>Loading…</p></main>;
   if (!isAuthenticated) return <main className="login"><h1>Upick Mail Connect</h1><p>Secure mailbox administration</p><button onClick={() => loginWithRedirect()}>Sign in with Auth0</button></main>;
-  async function addMailbox(event: React.FormEvent) { event.preventDefault(); try { await request("/api/v1/admin/mailboxes", { method: "POST", body: JSON.stringify(form) }); setMessage("Mailbox added as PENDING. Enter credentials through the secure onboarding command."); await refresh(); } catch (error) { setMessage(String(error)); } }
-  return <main><header><div><h1>Upick Mail Connect</h1><span>{user?.email}</span></div><button className="secondary" onClick={() => logout({ logoutParams: { returnTo: window.location.origin + "/admin/" } })}>Sign out</button></header><section><h2>Mailboxes</h2>{message && <p className="notice">{message}</p>}<table><thead><tr><th>Mailbox</th><th>Provider</th><th>Status</th><th>Grants</th></tr></thead><tbody>{mailboxes.map((box) => <tr key={box.id}><td>{box.address}<small>{box.label}</small></td><td>{box.provider_key}</td><td><span className={`status ${box.status.toLowerCase()}`}>{box.status}</span></td><td>{box.grant_count}</td></tr>)}</tbody></table></section><section><h2>Add mailbox</h2><form onSubmit={addMailbox}><input required placeholder="Label" value={form.label} onChange={e => setForm({...form,label:e.target.value})}/><input required type="email" placeholder="Mailbox address" value={form.address} onChange={e => setForm({...form,address:e.target.value})}/><input required placeholder="IMAP host" value={form.imapHost} onChange={e => setForm({...form,imapHost:e.target.value})}/><input required placeholder="SMTP host" value={form.smtpHost} onChange={e => setForm({...form,smtpHost:e.target.value})}/><button>Add pending mailbox</button></form></section></main>;
+  async function addMailbox(event: React.FormEvent) { event.preventDefault(); try { await request("/api/v1/admin/mailboxes", { method: "POST", body: JSON.stringify(form) }); setForm(emptyForm); setMessage("Mailbox added. Its password was encrypted and is never displayed again. Verify it before granting access."); await refresh(); } catch (error) { setMessage(String(error)); } }
+  async function rotate(event: React.FormEvent) { event.preventDefault(); if (!selectedMailbox) return; try { await request(`/api/v1/admin/mailboxes/${selectedMailbox}/credentials`, { method: "POST", body: JSON.stringify({ password: rotatePassword }) }); setRotatePassword(""); setMessage("Password rotated and encrypted. Mailbox is pending verification."); await refresh(); } catch (error) { setMessage(String(error)); } }
+  async function invite(event: React.FormEvent) { event.preventDefault(); try { const result = await request("/api/v1/admin/invitations", { method: "POST", body: JSON.stringify({ email: inviteEmail, roleKey: "employee" }) }); setInviteEmail(""); setMessage(`Invitation created for ${result.email}. Give this one-time token to the employee securely: ${result.inviteToken}`); } catch (error) { setMessage(String(error)); } }
+  async function grant(event: React.FormEvent) { event.preventDefault(); if (!selectedMailbox) return; try { await request(`/api/v1/admin/mailboxes/${selectedMailbox}/grants`, { method: "POST", body: JSON.stringify({ email: grantEmail, permissionKey: grantPermission }) }); setGrantEmail(""); setMessage("Mailbox access granted."); await refresh(); } catch (error) { setMessage(String(error)); } }
+  return <main>
+    <header><div><h1>Upick Mail Connect</h1><span>{user?.email}</span></div><button className="secondary" onClick={() => logout({ logoutParams: { returnTo: window.location.origin + "/admin/" } })}>Sign out</button></header>
+    {message && <p className="notice">{message}</p>}
+    <section><h2>Mailboxes</h2><table><thead><tr><th>Mailbox</th><th>Provider</th><th>Status</th><th>Grants</th></tr></thead><tbody>{mailboxes.map(box => <tr key={box.id}><td>{box.address}<small>{box.label}</small></td><td>{box.provider_key}</td><td><span className={`status ${box.status.toLowerCase()}`}>{box.status}</span></td><td>{box.grant_count}</td></tr>)}</tbody></table></section>
+    <section><h2>Add mailbox</h2><p className="hint">Credentials are sent over HTTPS and encrypted immediately. They are never returned to the browser.</p><form onSubmit={addMailbox}><input required placeholder="Label" value={form.label} onChange={e => setForm({...form,label:e.target.value})}/><input required type="email" placeholder="Mailbox address" value={form.address} onChange={e => setForm({...form,address:e.target.value})}/><input required placeholder="IMAP host" value={form.imapHost} onChange={e => setForm({...form,imapHost:e.target.value})}/><input required placeholder="SMTP host" value={form.smtpHost} onChange={e => setForm({...form,smtpHost:e.target.value})}/><input required type="password" autoComplete="new-password" placeholder="Mailbox password" value={form.password} onChange={e => setForm({...form,password:e.target.value})}/><button>Add and encrypt mailbox</button></form></section>
+    <section><h2>Rotate mailbox password</h2><form onSubmit={rotate}><select required value={selectedMailbox} onChange={e => setSelectedMailbox(e.target.value)}><option value="">Select mailbox</option>{mailboxes.map(box => <option key={box.id} value={box.id}>{box.address}</option>)}</select><input required type="password" autoComplete="new-password" placeholder="New mailbox password" value={rotatePassword} onChange={e => setRotatePassword(e.target.value)}/><button>Rotate password</button></form></section>
+    <section><h2>Employees</h2><table><thead><tr><th>Email</th><th>Role</th><th>Status</th></tr></thead><tbody>{users.map(item => <tr key={item.id}><td>{item.email}</td><td>{item.role_key}</td><td>{item.status}</td></tr>)}</tbody></table><form onSubmit={invite}><input required type="email" placeholder="Employee email" value={inviteEmail} onChange={e => setInviteEmail(e.target.value)}/><button>Invite employee</button></form></section>
+    <section><h2>Grant mailbox access</h2><p className="hint">The employee must accept the invitation first.</p><form onSubmit={grant}><select required value={selectedMailbox} onChange={e => setSelectedMailbox(e.target.value)}><option value="">Select mailbox</option>{mailboxes.map(box => <option key={box.id} value={box.id}>{box.address}</option>)}</select><input required type="email" placeholder="Employee email" value={grantEmail} onChange={e => setGrantEmail(e.target.value)}/><select value={grantPermission} onChange={e => setGrantPermission(e.target.value)}><option value="mail:read">Read emails</option><option value="mail:write">Draft/write access</option></select><button>Grant access</button></form></section>
+  </main>;
 }
