@@ -8,6 +8,7 @@ const schema = z.object({
   OAUTH_AUDIENCE: z.string().min(1).default("http://127.0.0.1:8787"),
   OAUTH_JWKS_URL: z.string().url().optional(),
   DATABASE_URL: z.string().min(1).optional(),
+  MAILBOX_ENCRYPTION_KEY: z.string().regex(/^[0-9a-fA-F]{64}$/).optional(),
   DEV_BEARER_TOKEN: z.string().min(20).default("dev-api-token-change-me-123456"),
 });
 
@@ -20,6 +21,9 @@ export function getConfig(env: NodeJS.ProcessEnv = process.env): Config {
   }
   if (config.NODE_ENV === "production" && !config.DATABASE_URL) {
     throw new Error("DATABASE_URL is required in production");
+  }
+  if (config.NODE_ENV === "production" && !config.MAILBOX_ENCRYPTION_KEY) {
+    throw new Error("MAILBOX_ENCRYPTION_KEY is required in production");
   }
   return config;
 }
