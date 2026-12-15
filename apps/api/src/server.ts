@@ -209,6 +209,15 @@ export function createApp(config: Config = getConfig(), database: Database | und
     return response.json({ id: request.params.id, status: "DISABLED" });
   });
 
+  app.delete("/api/v1/admin/mailboxes/:id", authenticated, async (request, response) => {
+    if (!(await requireCompanyAdmin(database, request.identity))) return response.status(403).json({ error: "forbidden" });
+    const mailbox = await database!.query<any[]>("SELECT id, address FROM mailboxes WHERE id = ? AND company_id = ? LIMIT 1", [request.params.id, request.identity!.companyId]);
+    if (!mailbox.length) return response.status(404).json({ error: "mailbox_not_found" });
+    await audit(database!, request.identity, "mailbox.deleted", "mailbox", request.params.id, { address: mailbox[0].address });
+    await database!.query("DELETE FROM mailboxes WHERE id = ? AND company_id = ?", [request.params.id, request.identity!.companyId]);
+    return response.status(204).send();
+  });
+
   app.post("/api/v1/admin/mailboxes/:id/grants", authenticated, async (request, response) => {
     if (!(await requireCompanyAdmin(database, request.identity))) return response.status(403).json({ error: "forbidden" });
     const parsed = grantInput.safeParse(request.body);
