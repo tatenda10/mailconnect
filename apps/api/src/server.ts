@@ -4,7 +4,7 @@ import helmet from "helmet";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { getConfig, type Config } from "./config.js";
-import { requireIdentity } from "./auth.js";
+import { requireBearerOnly, requireIdentity } from "./auth.js";
 import { createDatabase, type Database } from "./db.js";
 import { handleMcpRequest } from "./mcp.js";
 import { encryptMailboxSecret } from "./crypto.js";
@@ -26,6 +26,7 @@ const grantInput = z.object({
 });
 
 const invitationInput = z.object({ email: z.string().email(), roleKey: z.string().min(1).max(80).default("employee") });
+const invitationAcceptInput = z.object({ inviteToken: z.string().min(20) });
 
 const draftInput = z.object({
   mailboxId: z.string().uuid(),
@@ -84,6 +85,7 @@ export function createApp(config: Config = getConfig(), database: Database | und
   });
 
   const authenticated = requireIdentity(config, database);
+  const bearerOnly = requireBearerOnly(config);
 
   app.get("/api/v1/me", authenticated, (request, response) => {
     response.json({ identity: request.identity });
@@ -191,6 +193,43 @@ export function createApp(config: Config = getConfig(), database: Database | und
     );
     await audit(database!, request.identity, "invitation.created", "invitation", id, { email: parsed.data.email, role: parsed.data.roleKey });
     return response.status(201).json({ id, email: parsed.data.email, expiresInDays: 7, inviteToken: rawToken });
+  });
+
+  app.post("/api/v1/invitations/accept", bearerOnly, async (request, response) => {
+    const parsed = invitationAcceptInput.safeParse(request.body);
+    if (!parsed.success) return response.status(400).json({ error: "invite_token_required" });
+    const identity = request.identity;
+    if (!identity?.email) return response.status(400).json({ error: "email_claim_missing" });
+    const email = identity.email;
+    const tokenHash = createHash("sha256").update(parsed.data.inviteToken).digest("hex");
+    const invitations = await database!.query<any[]>(
+      `SELECT i.id, i.company_id, i.email, i.role_id FROM invitations i
+        WHERE i.token_hash = ? AND i.accepted_at IS NULL AND i.expires_at > CURRENT_TIMESTAMP(6) LIMIT 1`,
+      [tokenHash],
+    );
+    if (!invitations.length || invitations[0].email.toLowerCase() !== email.toLowerCase() || invitations[0].company_id !== identity.companyId) {
+      return response.status(403).json({ error: "invitation_invalid_or_email_mismatch" });
+    }
+    const userId = randomUUID();
+    await database!.transaction(async (connection) => {
+      await connection.execute(
+        `INSERT INTO users (id, email, status, email_verified_at) VALUES (?, ?, 'ACTIVE', CURRENT_TIMESTAMP(6))
+         ON DUPLICATE KEY UPDATE status = 'ACTIVE', email_verified_at = COALESCE(email_verified_at, CURRENT_TIMESTAMP(6))`,
+        [userId, email],
+      );
+      const [rows] = await connection.execute<any[]>("SELECT id FROM users WHERE email = ? LIMIT 1", [email]);
+      const actualUserId = rows[0].id;
+      await connection.execute(
+        `INSERT INTO company_memberships (id, company_id, user_id, role_id, status) VALUES (?, ?, ?, ?, 'ACTIVE')
+         ON DUPLICATE KEY UPDATE role_id = VALUES(role_id), status = 'ACTIVE'`,
+        [randomUUID(), invitations[0].company_id, actualUserId, invitations[0].role_id],
+      );
+      await connection.execute("UPDATE invitations SET accepted_at = CURRENT_TIMESTAMP(6) WHERE id = ? AND accepted_at IS NULL", [invitations[0].id]);
+      request.identity = { ...identity, userId: actualUserId, companyId: invitations[0].company_id };
+    });
+    const acceptedIdentity = request.identity!;
+    await audit(database!, acceptedIdentity, "invitation.accepted", "invitation", invitations[0].id, { email });
+    return response.json({ accepted: true, companyId: acceptedIdentity.companyId, userId: acceptedIdentity.userId });
   });
 
   app.get("/api/v1/drafts", authenticated, async (request, response) => {

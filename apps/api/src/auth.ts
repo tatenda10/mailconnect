@@ -62,6 +62,10 @@ async function verifyBearer(request: Request, config: Config): Promise<Identity>
   return { userId, companyId, scopes: scopes(payload), subject, email };
 }
 
+export async function verifyBearerOnly(request: Request, config: Config): Promise<Identity> {
+  return verifyBearer(request, config);
+}
+
 export function requireIdentity(config: Config, database?: Database): RequestHandler {
   return async (request, response, next) => {
     try {
@@ -90,6 +94,18 @@ export function requireIdentity(config: Config, database?: Database): RequestHan
           `Bearer resource_metadata=\"${config.MCP_RESOURCE_URL}/.well-known/oauth-protected-resource\", scope=\"mail:read\"`,
         )
         .json({ error: "unauthorized", code });
+    }
+  };
+}
+
+export function requireBearerOnly(config: Config): RequestHandler {
+  return async (request, response, next) => {
+    try {
+      request.identity = await verifyBearer(request, config);
+      next();
+    } catch (error) {
+      const code = error instanceof Error ? error.message : "invalid_token";
+      response.status(401).set("WWW-Authenticate", `Bearer resource_metadata=\"${config.MCP_RESOURCE_URL}/.well-known/oauth-protected-resource\", scope=\"mail:read\"`).json({ error: "unauthorized", code });
     }
   };
 }
