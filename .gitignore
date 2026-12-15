@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+.dev-localappdata/
+.verify-localappdata/
+.env*
+!.env.example
+*.log
+accounts.json
+node_modules/
+dist/
+.pytest_cache/
