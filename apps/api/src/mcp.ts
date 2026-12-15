@@ -46,7 +46,7 @@ export function createMcpServer(database: Database, config: Config, identity: Id
         await connection.execute(`INSERT INTO email_drafts (id, company_id, owner_user_id, mailbox_id, version, status, to_json, cc_json, bcc_json, subject, body_ciphertext, body_digest, expires_at) VALUES (?, ?, ?, ?, 1, 'AWAITING_APPROVAL', ?, ?, ?, ?, ?, ?, DATE_ADD(CURRENT_TIMESTAMP(6), INTERVAL 24 HOUR))`, [draftId, identity.companyId, identity.userId, rows[0].id, JSON.stringify(to), JSON.stringify(cc), JSON.stringify(bcc), subject, bodyCiphertext, digest]);
         await connection.execute(`INSERT INTO email_approvals (id, draft_id, approver_user_id, draft_version, content_digest, token_hash, expires_at) VALUES (?, ?, ?, 1, ?, ?, DATE_ADD(CURRENT_TIMESTAMP(6), INTERVAL 15 MINUTE))`, [randomUUID(), draftId, identity.userId, digest, createHash("sha256").update(randomUUID()).digest("hex")]);
       });
-      return textResult({ draftId, status: "AWAITING_APPROVAL", approvalRequired: true, approver: "company_admin", approvalUrl: `${config.MCP_RESOURCE_URL}/admin/?approve=${encodeURIComponent(draftId)}` });
+      return textResult({ draftId, status: "AWAITING_APPROVAL", approvalRequired: true, approver: "mailbox_owner", approvalUrl: `${config.MCP_RESOURCE_URL}/admin/?approve=${encodeURIComponent(draftId)}` });
     },
   );
   server.registerTool(
